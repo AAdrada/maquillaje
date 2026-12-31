@@ -1,5 +1,7 @@
 // Abrir y guardar a tamaño original, conservando los datos (fecha, cámara) del JPG.
-import { isShaped, shapeFull } from './shape.js';
+import { bodyFull, isShaped, shapeFull } from './shape.js';
+import { hasBody } from './body.js';
+import { paintFull } from './makeup.js';
 
 export async function openPhoto(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -49,18 +51,18 @@ function hasP3(b) {
   return head.includes('Display P3');
 }
 
-export async function exportPhoto(photo, layers, type, faces = []) {
+export async function exportPhoto(photo, type, faces = [], body = null) {
   const { width, height } = photo.bitmap;
   const c = document.createElement('canvas'); c.width = width; c.height = height;
-  const ctx = c.getContext('2d', { colorSpace: photo.p3 ? 'display-p3' : 'srgb' });
+  const ctx = c.getContext('2d', { colorSpace: photo.p3 ? 'display-p3' : 'srgb', willReadFrequently: true });
   const tooBig = () => new Error('No hay memoria suficiente para guardar a tamaño original. No se redujo ni se guardó nada.');
   if (!ctx) throw tooBig();
   if (type === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height); }
   ctx.drawImage(photo.bitmap, 0, 0);
   if (type === 'image/jpeg' && ctx.getImageData(width - 1, height - 1, 1, 1).data[3] !== 255) throw tooBig();
-  for (const l of layers) { ctx.globalAlpha = l.alpha; ctx.drawImage(l.canvas, l.x, l.y, l.w, l.h); }
-  ctx.globalAlpha = 1;
+  for (const f of faces) await paintFull(ctx, photo, f);
   for (const f of faces) if (isShaped(f) && !shapeFull(ctx, f, photo.p3)) throw tooBig();
+  if (body && hasBody(body) && !bodyFull(ctx, body, photo.p3)) throw tooBig();
   const blob = await new Promise(r => c.toBlob(r, type, .97));
   c.width = c.height = 0;
   if (!blob) throw tooBig();

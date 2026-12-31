@@ -16,7 +16,7 @@
 <body>
 <header>
   <button id="open" class="text">Abrir foto</button>
-  <button id="who" class="text" hidden>Cambiar persona</button>
+  <button id="who" class="text" hidden>Persona</button>
   <button id="save" class="solid" disabled>Guardar</button>
 </header>
 <main id="stage">
@@ -30,31 +30,45 @@
   </div>
   <button id="compare" hidden>Mantén para ver el antes</button>
   <div id="status" role="status" hidden></div>
+  <button id="bodyOnly" hidden>Solo retocar el cuerpo</button>
   <button id="manual" hidden>Colocar a mano</button>
 </main>
 <section id="panel" hidden>
   <div id="paint">
-    <div id="tools" role="tablist" aria-label="Maquillaje"></div>
-    <div id="looks" role="radiogroup" aria-label="Looks"></div>
-    <div id="shapes" role="radiogroup" aria-label="Zona del rostro"></div>
-    <div id="colors" role="radiogroup" aria-label="Color"></div>
-    <div class="row">
+    <div class="row" id="levelRow">
       <label for="intensity" id="intensityLabel">Intensidad</label>
       <input id="intensity" type="range" min="0" max="100" value="70">
       <output id="intensityOut" for="intensity">70</output>
     </div>
     <div class="row" id="shapeRow">
-      <span id="less"></span><button id="shapeReset" class="text">Restablecer rostro</button><span id="more"></span>
+      <span id="less"></span><button id="shapeReset" class="text">Restablecer</button><span id="more"></span>
+      <p id="bodyHint">Mueve el marco hasta que las líneas punteadas queden en los bordes del cuerpo.</p>
     </div>
+    <div id="colorRow" class="strip">
+      <div id="slots" role="radiogroup" aria-label="Tono"></div>
+      <div id="colors" role="radiogroup" aria-label="Color"></div>
+    </div>
+    <div id="styleStrip" class="strip">
+      <div id="styles" role="radiogroup" aria-label="Estilo"></div>
+    </div>
+    <div id="items" aria-label="Opciones"></div>
+    <div id="looks" role="radiogroup" aria-label="Looks"></div>
     <div class="row" id="lookRow">
       <button id="keep">Guardar look</button>
       <button id="back" class="text" hidden>Volver al mío</button>
       <button id="mine" class="text">Mis looks</button>
     </div>
-    <div class="row" id="styleRow">
-      <div id="finish" class="seg" role="radiogroup" aria-label="Estilo"></div>
+    <div class="row" id="toolRow">
+      <div id="finish" class="seg" role="radiogroup" aria-label="Acabado"></div>
+      <span id="spotHint">Toca una mancha en la foto</span>
+      <button id="spotUndo" class="text">Quitar última</button>
       <button id="adjust" class="text">Ajustar puntos</button>
     </div>
+    <div id="head">
+      <button id="headBack" aria-label="Volver"></button><strong id="headTitle"></strong>
+      <div id="parts" role="radiogroup" aria-label="Zona"></div>
+    </div>
+    <div id="tools" role="tablist" aria-label="Menú"></div>
   </div>
   <div id="edit" hidden>
     <p id="hint"></p>

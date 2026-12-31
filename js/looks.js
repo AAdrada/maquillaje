@@ -1,5 +1,5 @@
 // Looks de un toque y looks guardados en este dispositivo.
-import { TOOLS } from './makeup.js';
+import { TOOLS, palette } from './makeup.js';
 
 const L = (labios, sombra, delineador, pestanas, rubor, cejas, base, contorno, iluminador) => {
   const make = (v, style = true) => v && (style ? { color: v[0], intensity: v[1], style: v[2] } : { color: v[0], intensity: v[1] });
@@ -7,6 +7,22 @@ const L = (labios, sombra, delineador, pestanas, rubor, cejas, base, contorno, i
     cejas: make(cejas, false), base: base && { color: 'auto', intensity: base[0], style: base[1] }, contorno: make(contorno), iluminador: make(iluminador) };
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v));
 };
+// Pasa un look hecho con la primera versión (menos estilos) al formato actual, para que se vea igual.
+function migrate(old) {
+  const o = structuredClone(old), put = (id, from, style, k = 1) => { o[id] ??= { color: from.color, intensity: Math.round(from.intensity * k), style }; };
+  if (o.base) { if (o.base.style === 'ligera') o.base.intensity = Math.round(o.base.intensity * .65); o.base.style = o.base.style === 'alta' ? 'suave' : 'satinado'; }
+  if (o.sombra) o.sombra = { ...o.sombra, style: 'difuminada', finish: o.sombra.style };
+  if (o.rubor) o.rubor.style = 'clasico';
+  if (o.pestanas) put('pestanasInf', o.pestanas, o.pestanas.style === 'volumen' ? 'densas' : o.pestanas.style === 'largas' ? 'largas' : 'natural', .55);
+  if (o.contorno && o.contorno.style !== 'mejillas') {
+    const c = o.contorno; put('contornoNariz', c, 'clasica');
+    if (c.style === 'nariz') delete o.contorno; else { put('contornoBarbilla', c, 'mandibula'); put('contornoFrente', c, 'lados'); c.style = 'mejillas'; }
+  }
+  if (o.iluminador?.style === 'completo') {
+    const g = o.iluminador; put('iluminadorNariz', g, 'puente'); put('iluminadorBarbilla', g, 'arco'); put('iluminadorFrente', g, 'arcoceja'); g.style = 'mejillas';
+  }
+  return o;
+}
 const N = '#141012', P = '#100d0e', C = '#3d241a', CEJA = ['#402c23', 35];
 
 export const LOOKS = [
@@ -30,21 +46,26 @@ export const LOOKS = [
   ['Fiesta dorada', L(['#b3122a', 72, 'brillo'], ['#d39a68', 80, 'satinado'], [N, 92, 'alado'], [P, 95, 'volumen'], ['#dd5f55', 30], CEJA, [65, 'media'], ['#8f5b3a', 45, 'completo'], ['#e8c48c', 65, 'completo'])],
   ['Fucsia', L(['#cf2a7f', 78, 'satinado'], ['#dcbfa2', 45, 'satinado'], [N, 85, 'alado'], [P, 80, 'largas'], ['#dd6b83', 32], CEJA, [55, 'media'], null, ['#f2cdd0', 40, 'mejillas'])],
   ['Boda', L(['#b9736c', 68, 'satinado'], ['#dcbfa2', 65, 'satinado'], [N, 72, 'fino'], [P, 85, 'largas'], ['#dd6b83', 32], CEJA, [70, 'media'], ['#8a6249', 38, 'completo'], ['#f3d9c4', 60, 'completo'])],
-].map(([name, look]) => ({ name, look }));
+].map(([name, look]) => ({ name, look: migrate(look) }));
 
 const KEY = 'maquillaje.looks';
 
 // Acepta solo datos válidos: una copia puede venir de otro archivo.
+const hex = v => /^#[0-9a-f]{6}$/i.test(v);
 function clean(item) {
   const name = String(item?.name ?? '').trim().slice(0, 30), look = {};
+  let from = item?.look; if (!from || typeof from !== 'object') return null;
+  if (item.v !== 2) try { from = migrate(from); } catch { return null; }
   for (const [id, t] of Object.entries(TOOLS)) {
-    const v = item?.look?.[id]; if (!v) continue;
-    const color = /^#[0-9a-f]{6}$/i.test(v.color) || (id === 'base' && v.color === 'auto') ? v.color : null;
-    if (!color || !Number.isFinite(v.intensity)) continue;
-    look[id] = { color, intensity: Math.round(Math.min(100, Math.max(0, v.intensity))) };
-    if (t.styles) look[id].style = Object.hasOwn(t.styles, v.style) ? v.style : t.start.style;
+    const v = from[id]; if (!v || id === 'manchas' || !Number.isFinite(v.intensity)) continue;
+    const o = { intensity: Math.round(Math.min(100, Math.max(0, v.intensity))) };
+    if (t.colors) { o.color = hex(v.color) || (id === 'base' && v.color === 'auto') ? v.color : t.start.color; }
+    if (t.styles) o.style = Object.hasOwn(t.styles, v.style) ? v.style : t.start.style;
+    if (t.finish) o.finish = v.finish === 'satinado' ? 'satinado' : 'mate';
+    const tones = palette(id, o.style); if (tones) o.more = tones.slice(1).map((c, i) => hex(v.more?.[i]) ? v.more[i] : c);
+    look[id] = o;
   }
-  return name && Object.keys(look).length ? { name, look } : null;
+  return name && Object.keys(look).length ? { v: 2, name, look } : null;
 }
 export function savedLooks() {
   try { const v = JSON.parse(localStorage.getItem(KEY)); return Array.isArray(v) ? v.map(clean).filter(Boolean) : []; } catch { return []; }
@@ -53,7 +74,7 @@ const store = list => localStorage.setItem(KEY, JSON.stringify(list));
 
 // Un nombre repetido reemplaza al anterior.
 export function saveLook(name, look) {
-  const item = clean({ name, look }); if (!item) throw new Error('Escribe un nombre para el look.');
+  const item = clean({ v: 2, name, look }); if (!item) throw new Error('Escribe un nombre para el look.');
   store([item, ...savedLooks().filter(o => o.name !== item.name)]);
   navigator.storage?.persist?.().catch(() => {});      // pide al navegador que no lo borre
   return item;

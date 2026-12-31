@@ -1,17 +1,21 @@
 import { findFaces, findFaceAt, loadDetector, box } from './detect.js';
 import { openPhoto, exportPhoto } from './photo.js';
-import { SHAPES, isShaped, previewShape } from './shape.js';
+import { SHAPES, isShaped, previewBody, previewShape } from './shape.js';
+import { BODY, guideAt, hasBody, newBody, placePart, toLocal, toPhoto } from './body.js';
+import { hasIcon, icon } from './icons.js';
+import { thumb } from './thumbs.js';
 import { LOOKS, backup, removeLook, restore, savedLooks, saveLook } from './looks.js';
-import { TOOLS, applyLook, bounds, fullLayers, groupsOf, moveGroup, moveHandle, newFace, previewLayers, repaint, setPoints, templateFace, traceGuides, transformGroup } from './makeup.js';
+import { TOOLS, applyLook, bounds, groupsOf, moveGroup, moveHandle, newFace, palette, previewLayers, repaint, setPoints, templateFace, traceGuides, transformGroup } from './makeup.js';
 
 const $ = id => document.getElementById(id);
 const view = $('view'), ctx = view.getContext('2d');
 // modos: elegir (a quién), pintar, ajustar (puntos)
-let photo = null, faces = [], active = -1, mode = 'elegir', tool = 'looks', editTool = null;
-let shape = 'cara', draft = false, before = false, busy = false, job = 0, cam = { s: 1, x: 0, y: 0 }, history = [], grab = null, frame = 0, statusTimer;
+let photo = null, faces = [], active = -1, mode = 'elegir', cat = 'looks', tool = 'looks', editTool = null;
+// cat: pestaña. tool: producto abierto, o 'looks', 'menu' (lista de productos), 'rostro', 'cuerpo'. slot: cuál de sus tonos se elige.
+let slot = 0, shape = 'cara', part = null, body = newBody(), draft = false, before = false, busy = false, job = 0, cam = { s: 1, x: 0, y: 0 }, history = [], grab = null, frame = 0, statusTimer;
 
 const face = () => faces[active];
-const painted = () => faces.some(f => isShaped(f) || Object.values(f.look).some(l => l?.intensity > 0));
+const painted = () => hasBody(body) || faces.some(f => isShaped(f) || Object.values(f.look).some(l => l?.intensity > 0));
 
 function status(text, ms = 0) {
   clearTimeout(statusTimer);
@@ -37,6 +41,10 @@ function scene(c, s, x, y) {
       const l = previewShape(photo, f, layers, draft && f === face());
       if (l) { c.drawImage(l.canvas, l.x, l.y, l.w, l.h); layers.push(l); }
     }
+    if (mode !== 'ajustar' && hasBody(body)) {
+      const l = previewBody(photo, body, layers, draft && tool === 'cuerpo');
+      if (l) c.drawImage(l.canvas, l.x, l.y, l.w, l.h);
+    }
   }
 }
 
@@ -47,6 +55,7 @@ function draw() {
   if (!photo) return;
   scene(ctx, cam.s * d, cam.x * d, cam.y * d);
   if (mode === 'elegir') placeMarkers();
+  if (framed()) drawFrames(ctx, d);
   if (mode !== 'ajustar' || !face()) return;
   drawGuides(ctx, d, cam.s * d, cam.x * d, cam.y * d);
   if (grab?.handle != null) {           // lupa, porque el dedo tapa el punto
@@ -58,6 +67,25 @@ function draw() {
     drawGuides(ctx, d, z * d, (lx - p.x * z) * d, (ly - p.y * z) * d);
     ctx.restore(); ctx.setTransform(d, 0, 0, d, 0, 0);
     ctx.beginPath(); ctx.arc(lx, ly, r, 0, 7); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+  }
+}
+
+// Marco de cada zona del cuerpo: se mueve desde adentro, se agranda desde la esquina y se gira desde arriba.
+const framed = () => mode === 'pintar' && tool === 'cuerpo' && part && !before && !draft ? body.parts[part]?.zones : null;
+const knobs = z => { const top = toScreen(toPhoto(z, 0, -1)), c = toScreen(z), l = Math.hypot(top.x - c.x, top.y - c.y) || 1;
+  return { size: toScreen(toPhoto(z, 1, 1)), turn: { x: top.x + (top.x - c.x) / l * 26, y: top.y + (top.y - c.y) / l * 26 }, top }; };
+function drawFrames(c, d) {
+  c.setTransform(d, 0, 0, d, 0, 0);
+  const stroke = (pts, dashed, close) => {
+    c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); if (close) c.closePath();
+    c.setLineDash([]); c.lineWidth = 3; c.strokeStyle = 'rgb(36 26 29 / .45)'; c.stroke();
+    c.setLineDash(dashed ? [5, 5] : []); c.lineWidth = 1.5; c.strokeStyle = '#fff'; c.stroke(); c.setLineDash([]);
+  };
+  for (const z of framed()) {
+    const q = (x, y) => toScreen(toPhoto(z, x, y)), k = knobs(z);
+    stroke([q(-1, -1), q(1, -1), q(1, 1), q(-1, 1)], false, true);
+    stroke([q(-guideAt, -.7), q(-guideAt, .7)], true); stroke([q(guideAt, -.7), q(guideAt, .7)], true); stroke([k.top, k.turn]);
+    for (const p of [k.size, k.turn]) { c.beginPath(); c.arc(p.x, p.y, 9, 0, 7); c.fillStyle = '#fff'; c.fill(); c.lineWidth = 2; c.strokeStyle = '#8a1c3c'; c.stroke(); }
   }
 }
 
@@ -89,7 +117,7 @@ const fitScale = () => Math.min(view.clientWidth / photo.bitmap.width, view.clie
 
 function fit() {
   if (!photo) return;
-  cam.s = fitScale(); keepInside(); redraw();
+  free = false; cam.s = fitScale(); keepInside(); redraw();
 }
 function keepInside() {
   const w = view.clientWidth, h = view.clientHeight, iw = photo.bitmap.width * cam.s, ih = photo.bitmap.height * cam.s;
@@ -98,7 +126,9 @@ function keepInside() {
   cam.x = iw <= w && mode !== 'ajustar' ? (w - iw) / 2 : Math.min(slackX, Math.max(w - iw - slackX, cam.x));
   cam.y = ih <= h && mode !== 'ajustar' ? (h - ih) / 2 : Math.min(slackY, Math.max(h - ih - slackY, cam.y));
 }
+let free = false, lastH = 0;           // free: la persona movió o acercó la foto
 function zoomAt(x, y, k) {
+  free = true; lastH = view.clientHeight;
   const p = toImage(x, y), min = fitScale();
   cam.s = Math.min(Math.max(min * 30, 4), Math.max(min, cam.s * k));
   cam.x = x - p.x * cam.s; cam.y = y - p.y * cam.s; keepInside(); redraw();
@@ -106,7 +136,8 @@ function zoomAt(x, y, k) {
 // Acerca la vista a la cara elegida, o a la zona que se ajusta.
 function focus() {
   if (!photo) return;
-  if (!face()) return fit();
+  if (!face() || (cat === 'cuerpo' && mode === 'pintar')) return fit();
+  free = false;
   const ids = TOOLS[editTool] && mode === 'ajustar' ? groupsOf(editTool).flatMap(g => g.pts) : null;
   const b = bounds(ids ? ids.map(i => face().pts[i]) : face().pts), k = ids ? .8 : .62;
   cam.s = Math.max(fitScale(), Math.min(view.clientWidth * k / b.w, view.clientHeight * k / b.h, Math.max(4, fitScale() * 30)));
@@ -121,8 +152,14 @@ view.addEventListener('pointerdown', e => {
   if (!photo || busy) return;
   view.setPointerCapture(e.pointerId);
   const p = pos(e); touches.set(e.pointerId, p);
-  if (touches.size > 1) { if (grab?.pts && grab.moved) { place(grab.pts); history.pop(); } grab = null; redraw(); return; }
+  if (touches.size > 1) { if (grab?.zone) Object.assign(grab.zone, grab.start); if (grab?.pts && grab.moved) { place(grab.pts); history.pop(); } grab = null; redraw(); return; }
   grab = { from: p, camera: { ...cam } };
+  if (framed()) {
+    const q = toImage(p.x, p.y); let best = 32;
+    for (const z of framed()) for (const [kind, k] of Object.entries(knobs(z))) if (kind !== 'top') { const d = Math.hypot(k.x - p.x, k.y - p.y); if (d < best) { best = d; grab = { from: p, zone: z, start: { ...z }, kind }; } }
+    if (!grab.zone) { const z = framed().find(z => { const l = toLocal(z, q.x, q.y); return Math.abs(l.x) < 1 && Math.abs(l.y) < 1; }); if (z) grab = { from: p, zone: z, start: { ...z }, kind: 'move' }; }
+    if (grab.zone) return;
+  }
   if (mode !== 'ajustar' || !face()) return;
   const pts = face().pts, q = toImage(p.x, p.y);
   let best = 30;
@@ -148,21 +185,39 @@ view.addEventListener('pointermove', e => {
   touches.set(e.pointerId, p);
   if (!grab) return;
   const dx = p.x - grab.from.x, dy = p.y - grab.from.y;
+  if (grab.zone) {
+    const z = grab.zone, o = grab.start, q = toImage(p.x, p.y); grab.panned = true;
+    if (grab.kind === 'move') { z.x = o.x + dx / cam.s; z.y = o.y + dy / cam.s; }
+    else if (grab.kind === 'turn') z.a = Math.atan2(q.x - o.x, o.y - q.y);
+    else { const l = toLocal(o, q.x, q.y), min = 14 / cam.s; z.w = Math.max(min, Math.abs(l.x) * o.w); z.h = Math.max(min, Math.abs(l.y) * o.h); }
+    redraw(); return;
+  }
   if (grab.pts) {
     if (!grab.moved) { if (Math.hypot(dx, dy) < 2) return; grab.moved = true; history.push(grab.pts); }
     place(grab.handle == null ? moveGroup(grab.pts, grab.group, dx / cam.s, dy / cam.s)
       : moveHandle(grab.pts, grab.group, grab.handle, dx / cam.s, dy / cam.s));
-  } else { if (Math.hypot(dx, dy) > 6) grab.panned = true; cam.x = grab.camera.x + dx; cam.y = grab.camera.y + dy; keepInside(); redraw(); }
+  } else { if (Math.hypot(dx, dy) > 6) { grab.panned = free = true; lastH = view.clientHeight; } cam.x = grab.camera.x + dx; cam.y = grab.camera.y + dy; keepInside(); redraw(); }
 });
 for (const t of ['pointerup', 'pointercancel']) view.addEventListener(t, e => { 
-  const tap = t === 'pointerup' && mode === 'elegir' && touches.size === 1 && grab && !grab.panned && toImage(grab.from.x, grab.from.y);
+  const spot = t === 'pointerup' && mode === 'pintar' && tool === 'manchas';
+  const tap = t === 'pointerup' && (mode === 'elegir' || spot) && touches.size === 1 && grab && !grab.panned && toImage(grab.from.x, grab.from.y);
   touches.delete(e.pointerId); grab = null; sync(); redraw();
-  if (tap && tap.x > 0 && tap.y > 0 && tap.x < photo.bitmap.width && tap.y < photo.bitmap.height) addFaceAt(tap);
+  if (tap && tap.x > 0 && tap.y > 0 && tap.x < photo.bitmap.width && tap.y < photo.bitmap.height) if (spot) addSpot(tap); else addFaceAt(tap);
 });
 view.addEventListener('wheel', e => { if (!photo) return; e.preventDefault(); const p = pos(e); zoomAt(p.x, p.y, Math.exp(-e.deltaY * .0015)); }, { passive: false });
-new ResizeObserver(() => { if (!photo) return; if (mode === 'elegir') fit(); else focus(); }).observe(view);
+new ResizeObserver(() => { if (!photo) return; if (mode === 'elegir') return fit(); if (!free) return focus();
+  // Si ya acercó la foto a mano, se conserva lo que estaba mirando.
+  cam.y += (view.clientHeight - lastH) / 2; lastH = view.clientHeight; cam.s = Math.max(cam.s, fitScale()); keepInside(); redraw(); }).observe(view);
 
 function place(pts) { setPoints(face(), pts, editTool); redraw(); }
+
+// Corrige la mancha que se tocó. El tamaño depende del acercamiento: más cerca, más preciso.
+function addSpot(p) {
+  const f = face(), r = Math.min(16 / cam.s, box(f.pts).size * .06);
+  f.spots = [...(f.spots ?? []), { x: p.x, y: p.y, r }];
+  if (!f.look.manchas) f.look.manchas = { ...TOOLS.manchas.start, style: 'toque' };
+  delete f.cache.manchas; repaint(f, 'manchas'); sync(); redraw();
+}
 
 /* ---------- Elegir persona ---------- */
 function setMode(m, t = null) {
@@ -179,7 +234,7 @@ function setMode(m, t = null) {
   sync();
   if (m === 'elegir') fit(); else focus();
 }
-function choose(i) { active = i; setMode('pintar'); }
+function choose(i) { active = i; if (cat === 'cuerpo') openCat('looks'); setMode('pintar'); }
 
 // Muestra un botón para dejar de buscar y colocar la guía a mano.
 async function searching(run) {
@@ -207,16 +262,41 @@ async function addFaceAt(p) {
 }
 
 /* ---------- Controles ---------- */
-for (const [id, t] of [['looks', { name: 'Looks' }], ...Object.entries(TOOLS), ['rostro', { name: 'Rostro' }]]) {
-  const b = document.createElement('button');
-  b.textContent = t.name; b.dataset.v = id; b.setAttribute('role', 'tab');
-  b.onclick = () => { tool = id; buildTool(); sync(); b.scrollIntoView({ block: 'nearest', inline: 'center' }); };
-  $('tools').append(b);
+const MENU = { looks: 'Looks', cara: 'Cara', ojos: 'Ojos', labios: 'Labios', forma: 'Forma', cuerpo: 'Cuerpo' };
+const ITEMS = {
+  cara: { piel: 'Suavizar piel', manchas: 'Manchas', complexion: 'Emparejar tono', ojeras: 'Ojeras', brillo: 'Dar luz', base: 'Base', rubor: 'Rubor', contorno: 'Contorno', iluminador: 'Iluminador' },
+  ojos: { sombra: 'Sombra', delineador: 'Delineador', pestanas: 'Pestañas', cejas: 'Cejas' },
+};
+const ZONES = t => ({ [t + 'Frente']: 'Frente', [t]: 'Mejilla', [t + 'Nariz']: 'Nariz', [t + 'Barbilla']: 'Barbilla' });
+const LIDS = t => ({ [t]: 'Superior', [t + 'Inf']: 'Inferior' });
+const PARTS = { sombra: LIDS('sombra'), delineador: LIDS('delineador'), pestanas: LIDS('pestanas'), contorno: ZONES('contorno'), iluminador: ZONES('iluminador') };
+const itemOf = t => t.replace(/(Inf|Frente|Nariz|Barbilla)$/, '');
+const inUse = (f, item) => !!f && Object.keys(PARTS[item] ?? { [item]: 1 }).some(t => f.look[t]?.intensity > 0);
+
+function iconButton(text, name, v, fn, role = 'radio') {
+  const b = document.createElement('button'), t = document.createElement('span');
+  b.setAttribute('role', role); b.dataset.v = v; t.textContent = text; b.append(icon(name), t); b.onclick = () => { fn(); b.scrollIntoView({ block: 'nearest', inline: 'center' }); };
+  return b;
 }
+$('tools').append(...Object.entries(MENU).map(([id, name]) => iconButton(name, id, id, () => {
+  const from = cat; openCat(id); if ((id === 'cuerpo') !== (from === 'cuerpo')) { if (id === 'cuerpo') fit(); else focus(); }
+}, 'tab')));
+for (const [id, name] of Object.entries({ open: 'foto', open2: 'foto', camera: 'camara', who: 'persona', save: 'guardar', keep: 'marcador', mine: 'lista', adjust: 'puntos', undo: 'deshacer', spotUndo: 'deshacer', compare: 'comparar' })) $(id).prepend(icon(name));
+$('headBack').append(icon('volver'));
+
+function openCat(id) {
+  cat = id; tool = { looks: 'looks', labios: 'labios', forma: 'rostro', cuerpo: 'cuerpo' }[id] ?? 'menu';
+  if (id === 'cuerpo' && !part) pickPart('cintura');
+  slot = 0; buildTool(); sync(); redraw();
+}
+function openTool(t) { tool = t; slot = 0; buildTool(); sync(); }
+function pickPart(id) { part = id; if (photo) placePart(body, id, photo.bitmap.width, photo.bitmap.height, face()?.pts); }
+$('headBack').onclick = () => openTool('menu');
+
 const custom = document.createElement('label');
-custom.title = 'Otro color'; custom.textContent = '+';
+custom.title = 'Otro color'; custom.className = 'wheel';
 const picker = document.createElement('input'); picker.type = 'color'; picker.ariaLabel = 'Otro color';
-picker.oninput = () => change({ color: picker.value });
+picker.oninput = () => paintColor(picker.value);
 custom.append(picker);
 
 function radio(text, v, fn) {
@@ -233,88 +313,136 @@ function lookCard({ name, look }) {
 function putLook(name, look) {
   const f = face();
   if (!f.lookName && Object.keys(f.look).length) f.previous = { look: structuredClone(f.look), level: f.level };
-  applyLook(f, look); f.lookName = name; sync(); redraw();
+  status('Aplicando…');
+  requestAnimationFrame(() => setTimeout(() => { applyLook(f, look); f.lookName = name; sync(); draw(); status(''); }));
 }
 function buildLooks() {
   const mine = savedLooks(), title = t => { const h = document.createElement('span'); h.className = 'title'; h.textContent = t; return h; };
   const none = lookCard({ name: 'Sin maquillaje', look: {} }); none.firstChild.className = 'none'; none.firstChild.style.background = '';
   $('looks').replaceChildren(none, ...(mine.length ? [title('Míos'), ...mine.map(lookCard), title('Listos')] : []), ...LOOKS.map(lookCard));
 }
+function removeTool() { const f = face(); f.lookName = null; delete f.look[tool]; delete f.cache[tool]; if (tool === 'manchas') f.spots = []; repaint(f, tool); sync(); redraw(); }
 function buildTool() {
+  const t = TOOLS[tool], item = t && itemOf(tool), parts = PARTS[item], list = { menu: ITEMS[cat], rostro: SHAPES, cuerpo: BODY }[tool], signed = tool === 'rostro' || tool === 'cuerpo';
   $('looks').hidden = $('lookRow').hidden = tool !== 'looks';
-  $('colors').hidden = $('styleRow').hidden = !TOOLS[tool];
-  $('shapes').hidden = $('shapeRow').hidden = tool !== 'rostro';
-  $('intensity').min = tool === 'rostro' ? -100 : 0;
-  if (tool === 'rostro') return $('shapes').replaceChildren(...Object.entries(SHAPES).map(([id, s]) => radio(s.name, id, e => { shape = id; sync(); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center' }); })));
+  $('items').hidden = !list; $('shapeRow').hidden = !signed; $('levelRow').hidden = tool === 'menu'; $('toolRow').hidden = !t;
+  $('tools').hidden = !!t && cat !== 'labios'; $('head').hidden = !$('tools').hidden;
+  $('styleStrip').hidden = !t?.styles; $('parts').hidden = !parts; $('colorRow').hidden = !t?.colors;
+  $('intensity').min = signed ? -100 : 0;
   if (tool === 'looks') return buildLooks();
-  const t = TOOLS[tool];
-  const none = radio('', '', () => { face().lookName = null; delete face().look[tool]; delete face().cache[tool]; repaint(face(), tool); sync(); redraw(); });
-  none.className = 'none'; none.ariaLabel = none.title = `Quitar ${t.name.toLowerCase()}`;
-  $('colors').replaceChildren(none, ...t.colors.map(([name, hex]) => {
-    const b = radio('', hex, () => change({ color: hex })); b.ariaLabel = b.title = name;
-    if (hex === 'auto') { b.textContent = 'Mi tono'; b.className = 'auto'; } else b.style.background = hex;
-    return b;
-  }), custom);
-  picker.value = t.colors.find(c => c[1] !== 'auto')[1]; $('colors').scrollLeft = 0;
-  $('finish').replaceChildren(...Object.entries(t.styles ?? {}).map(([v, name]) => radio(name, v, () => change({ style: v }))));
+  if (list) {
+    const pick = { menu: openTool, rostro: id => { shape = id; sync(); }, cuerpo: id => { pickPart(id); sync(); redraw(); } }[tool], pre = tool === 'rostro' ? 'f-' : '';
+    $('items').replaceChildren(...Object.entries(list).map(([id, o]) => iconButton(o.name ?? o, pre + id, id, () => pick(id), tool === 'menu' ? 'button' : 'radio')));
+    $('items').scrollLeft = 0; return;
+  }
+  $('headTitle').textContent = ITEMS[cat]?.[item] ?? t.name;
+  const none = radio('', '', removeTool); none.ariaLabel = none.title = `Quitar ${t.name.toLowerCase()}`;
+  if (parts) $('parts').replaceChildren(...Object.entries(parts).map(([id, name]) => radio(name, id, () => openTool(id))));
+  if (t.styles) {
+    none.append(icon('quitar'), Object.assign(document.createElement('span'), { textContent: 'Nada' }));
+    $('styles').replaceChildren(none, ...Object.entries(t.styles).map(([v, name]) => {
+      const own = `${tool}-${v}`, b = hasIcon(own) ? iconButton(name, own, v, () => change({ style: v })) : radio('', v, () => { change({ style: v }); b.scrollIntoView({ block: 'nearest', inline: 'center' }); });
+      if (!hasIcon(own)) b.append(thumb(tool, v), Object.assign(document.createElement('span'), { textContent: name }));
+      return b;
+    }));
+    $('styles').scrollLeft = 0;
+  }
+  if (t.colors) {
+    none.classList.toggle('none', !t.styles);
+    $('colors').replaceChildren(...(t.styles ? [] : [none]), custom, ...t.colors.map(([name, hex]) => {
+      const b = radio('', hex, () => paintColor(hex)); b.ariaLabel = b.title = name;
+      if (hex === 'auto') { b.textContent = 'Mi tono'; b.className = 'auto'; } else b.style.background = hex;
+      return b;
+    }));
+    $('colors').scrollLeft = 0;
+  }
+  $('finish').replaceChildren(...(t.finish ? [['mate', 'Mate'], ['satinado', 'Satinado']] : []).map(([v, name]) => radio(name, v, () => change({ finish: v }))));
 }
 
 function change(o) {
-  const f = face(); if (!f) return;
-  f.lookName = null;
-  f.look[tool] = { ...TOOLS[tool].start, ...f.look[tool], ...o };
+  const f = face(), t = TOOLS[tool], had = f?.look[tool]; if (!f || !t || (o.style && o.style === had?.style)) return;
+  const next = { ...t.start, ...had, ...o };
+  if (!had || o.style) {                 // un estilo de varios tonos trae los suyos
+    const colors = palette(tool, next.style);
+    if (colors) { next.color = colors[0]; next.more = colors.slice(1); } else delete next.more;
+    if (o.color) next.color = o.color;
+    slot = Math.min(slot, next.more?.length ?? 0);
+  }
+  f.lookName = null; f.look[tool] = next;
   repaint(f, tool); sync(); redraw();
+}
+function paintColor(hex) {
+  const more = face()?.look[tool]?.more;
+  if (slot && more) change({ more: more.map((c, i) => i === slot - 1 ? hex : c) }); else change({ color: hex });
 }
 
 function sync() {
-  const f = face(), looks = tool === 'looks', look = !TOOLS[tool] ? null : f?.look[tool], paintMode = mode === 'pintar' && !!f;
-  $('panel').hidden = !f || mode === 'elegir';
+  const f = face(), t = TOOLS[tool], look = t && f?.look[tool], paintMode = mode === 'pintar' && (!!f || cat === 'cuerpo');
+  $('panel').hidden = mode === 'elegir' || !photo;
   $('paint').hidden = !paintMode; $('edit').hidden = mode !== 'ajustar';
-  $('markers').hidden = mode !== 'elegir' || busy || !photo;
-  $('compare').hidden = !paintMode || !painted();
+  $('markers').hidden = mode !== 'elegir' || busy || !photo; $('bodyOnly').hidden = mode !== 'elegir' || busy || !photo;
+  $('compare').hidden = !paintMode || !painted(); $('compare').classList.toggle('up', cat === 'cuerpo');
   $('save').disabled = !painted() || mode === 'ajustar' || busy;
   $('who').hidden = !paintMode && editTool !== 'cara';
-  $('who').textContent = editTool === 'cara' ? 'Cancelar' : 'Cambiar persona'; $('undo').disabled = !history.length;
+  $('who').lastChild.textContent = editTool === 'cara' ? 'Cancelar' : 'Persona'; $('who').ariaLabel = editTool === 'cara' ? 'Cancelar' : 'Cambiar persona'; $('undo').disabled = !history.length;
   $('hint').textContent = editTool === 'cara' ? 'Arrastra la guía completa. Después podrás ajustar cada zona por separado.'
     : editTool === 'rubor' ? 'Arrastra cada punto para mover el rubor.' : 'Arrastra los puntos hasta el borde. Arrastra desde el centro para mover la zona completa.';
-  for (const b of $('tools').children) { b.ariaSelected = b.dataset.v === tool; b.classList.toggle('on', b.dataset.v === 'rostro' ? !!f && isShaped(f) : !!f?.look[b.dataset.v]); }
-  $('intensityLabel').textContent = tool === 'rostro' ? SHAPES[shape].name : 'Intensidad';
-  if (tool === 'rostro') {
-    const v = f?.shape?.[shape] ?? 0;
-    for (const b of $('shapes').children) { b.ariaChecked = b.dataset.v === shape; b.classList.toggle('on', !!f?.shape?.[b.dataset.v]); }
-    $('intensity').disabled = false; $('intensity').value = v; $('intensityOut').value = v > 0 ? `+${v}` : v;
-    $('less').textContent = SHAPES[shape].less; $('more').textContent = SHAPES[shape].more; $('shapeReset').disabled = !f || !isShaped(f);
+  const used = { looks: false, cara: Object.keys(ITEMS.cara).some(i => inUse(f, i)), ojos: Object.keys(ITEMS.ojos).some(i => inUse(f, i)), labios: inUse(f, 'labios'), forma: !!f && isShaped(f), cuerpo: hasBody(body) };
+  for (const b of $('tools').children) { const id = b.dataset.v; b.ariaSelected = id === cat; b.classList.toggle('on', used[id]); b.disabled = !f && id !== 'cuerpo'; }
+  const level = (v, on, name = 'Intensidad') => { $('intensity').disabled = !on; $('intensity').value = v; $('intensityOut').value = $('intensity').min < 0 && v > 0 ? `+${v}` : v; $('intensityLabel').textContent = name; };
+  const list = $('items').children;
+  if (tool === 'menu') { for (const b of list) b.classList.toggle('on', inUse(f, b.dataset.v)); return; }
+  if (tool === 'rostro' || tool === 'cuerpo') {
+    const own = tool === 'rostro', id = own ? shape : part, o = (own ? SHAPES : BODY)[id], value = k => own ? f?.shape?.[k] ?? 0 : body.parts[k]?.v ?? 0;
+    for (const b of list) { b.ariaChecked = b.dataset.v === id; b.classList.toggle('on', !!value(b.dataset.v)); }
+    level(value(id), !!o, o?.name);
+    $('less').textContent = o?.less ?? ''; $('more').textContent = o?.more ?? ''; $('shapeReset').disabled = own ? !f || !isShaped(f) : !hasBody(body);
+    $('bodyHint').hidden = own;
     return;
   }
-  if (looks) {
-    const any = !!f && Object.keys(f.look).length > 0;
+  if (tool === 'looks') {
+    const any = !!f && Object.keys(f.look).some(k => k !== 'manchas');
     for (const b of $('looks').querySelectorAll('button')) b.ariaChecked = b.dataset.v === (any ? f.lookName : 'Sin maquillaje');
-    $('intensity').disabled = !any; $('intensity').value = f?.level ?? 100; $('intensityOut').value = any ? f.level ?? 100 : '–';
+    level(any ? f.level ?? 100 : 0, any);
     $('keep').disabled = !any; $('back').hidden = !f?.previous;
     return;
   }
-  for (const b of $('colors').querySelectorAll('button')) b.ariaChecked = b.dataset.v === (look?.color ?? '');
-  custom.ariaChecked = !!look && !TOOLS[tool].colors.some(c => c[1] === look.color);
-  for (const b of $('finish').children) { b.ariaChecked = b.dataset.v === look?.style; b.disabled = !look; }
-  const v = look?.intensity ?? TOOLS[tool].start.intensity;
-  $('intensity').disabled = !look; $('intensity').value = v; $('intensityOut').value = look ? v : '–';
+  for (const b of $('parts').children) { b.ariaChecked = b.dataset.v === tool; b.classList.toggle('on', f?.look[b.dataset.v]?.intensity > 0); }
+  for (const b of $('styles').children) b.ariaChecked = b.dataset.v === (look?.style ?? '');
+  // Tonos del estilo: se toca el número y después el color.
+  const tones = look?.more ? [look.color, ...look.more] : [], current = tones[slot] ?? look?.color;
+  $('slots').hidden = !tones.length;
+  $('slots').replaceChildren(...tones.map((c, i) => { const b = radio(i + 1, i, () => { slot = i; sync(); }); b.style.background = c; b.ariaChecked = i === slot; b.ariaLabel = `Tono ${i + 1}`; return b; }));
+  if (t.colors) {
+    $('colorRow').hidden = !!t.plain?.includes(look?.style ?? t.start.style);
+    for (const b of $('colors').querySelectorAll('button')) b.ariaChecked = b.dataset.v === (current ?? '');
+    custom.ariaChecked = !!look && !t.colors.some(c => c[1] === current);
+    if (/^#/.test(current ?? '')) picker.value = current;
+  }
+  for (const b of $('finish').children) { b.ariaChecked = b.dataset.v === look?.finish; b.disabled = !look; }
+  const spots = tool === 'manchas'; $('adjust').hidden = spots; $('spotHint').hidden = $('spotUndo').hidden = !spots; $('spotUndo').disabled = !f?.spots?.length;
+  level(look?.intensity ?? 0, true);
 }
+$('spotUndo').onclick = () => { const f = face(); f.spots = f.spots.slice(0, -1); delete f.cache.manchas; repaint(f, 'manchas'); sync(); redraw(); };
+$('bodyOnly').onclick = () => { active = -1; openCat('cuerpo'); setMode('pintar'); };
 
 // Mientras se desliza solo cambia la transparencia; al soltar se actualiza lo que va sobre la base.
 $('intensity').oninput = e => {
-  const v = +e.target.value;
-  // El centro "atrae" un poco, para volver fácil a sin cambio.
-  if (tool === 'rostro') { face().shape = { ...face().shape, [shape]: Math.abs(v) < 5 ? 0 : v }; draft = true; }
-  else if (tool === 'looks') face().level = v; else { face().look[tool].intensity = +e.target.value; face().lookName = null; }
+  const v = +e.target.value, still = Math.abs(v) < 5 ? 0 : v;      // el centro "atrae" un poco, para volver fácil a sin cambio
+  if (tool === 'rostro') { face().shape = { ...face().shape, [shape]: still }; draft = true; }
+  else if (tool === 'cuerpo') { body.parts[part].v = still; draft = true; }
+  else if (tool === 'looks') face().level = v;
+  else if (!face().look[tool]) { if (v) change({ intensity: v }); return; }
+  else { face().look[tool].intensity = v; face().lookName = null; }
   sync(); redraw();
 };
 $('intensity').onchange = () => {
   draft = false;
-  if (tool === 'rostro') return redraw();
-  repaint(face(), tool === 'looks' ? 'base' : tool, true); redraw();
+  if (tool === 'rostro' || tool === 'cuerpo') return redraw();
+  repaint(face(), tool === 'looks' ? 'manchas' : tool, true); redraw();
 };
 
-$('shapeReset').onclick = () => { face().shape = {}; sync(); redraw(); };
+$('shapeReset').onclick = () => { if (tool === 'rostro') face().shape = {}; else for (const p of Object.values(body.parts)) p.v = 0; sync(); redraw(); };
 
 /* ---------- Mis looks ---------- */
 $('back').onclick = () => { const f = face(), p = f.previous; applyLook(f, p.look); f.level = p.level; f.lookName = f.previous = null; sync(); redraw(); };
@@ -388,7 +516,7 @@ async function load(file) {
   try {
     const next = await openPhoto(file);
     if (id !== job) return next.bitmap.close();
-    photo?.bitmap.close(); photo = next; photo.small = shrink(next.bitmap, 2048); faces = []; active = -1; mode = 'elegir'; editTool = null; history = [];
+    photo?.bitmap.close(); photo = next; photo.small = shrink(next.bitmap, 2048); faces = []; active = -1; body = newBody(); part = null; openCat('looks'); mode = 'elegir'; editTool = null; history = [];
     $('markers').replaceChildren(); $('empty').hidden = true; sync(); fit();
     const { found, failed } = await searching(stop => findFaces(photo.bitmap, t => id === job && status(t), () => stop() || id !== job));
     if (id !== job) return;
@@ -408,8 +536,7 @@ $('saveDialog').onclick = async e => {
   status('Guardando a tamaño original…'); $('save').disabled = true;
   await new Promise(r => setTimeout(r, 30));
   try {
-    const layers = faces.flatMap(f => fullLayers(photo, f));
-    const blob = await exportPhoto(photo, layers, type, faces);
+    const blob = await exportPhoto(photo, type, faces, body);
     const name = `${photo.name}-maquillaje.${type === 'image/png' ? 'png' : 'jpg'}`;
     await deliver(blob, name, 'Foto guardada en Descargas');
   } catch (err) { status(err.message, 8000); }

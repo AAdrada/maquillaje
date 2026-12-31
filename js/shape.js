@@ -1,8 +1,15 @@
 // Retoque sutil del rostro: desplaza suavemente los píxeles alrededor de cada zona.
 // Se aplica al final, sobre la foto ya maquillada, así el maquillaje acompaña el cambio.
+import { bodyField, bodyRegion } from './body.js';
+
 export const SHAPES = {
-  cara: { name: 'Cara', less: 'Más ancha', more: 'Más fina' },
-  menton: { name: 'Mentón', less: 'Más corto', more: 'Más largo' },
+  cara: { name: 'Cara delgada', less: 'Más llena', more: 'Más delgada' },
+  ancho: { name: 'Ancho de la cara', less: 'Más ancha', more: 'Más angosta' },
+  mandibula: { name: 'Ancho mandíbula', less: 'Más ancha', more: 'Más angosta' },
+  menton: { name: 'Largo mandíbula', less: 'Más corta', more: 'Más larga' },
+  pomulos: { name: 'Pómulos finos', less: 'Más anchos', more: 'Más finos' },
+  mejillas: { name: 'Subir mejillas', less: 'Bajar', more: 'Subir' },
+  relleno: { name: 'Relleno de pómulos', less: 'Menos', more: 'Más' },
   frente: { name: 'Frente', less: 'Más baja', more: 'Más alta' },
   ojos: { name: 'Ojos', less: 'Más pequeños', more: 'Más grandes' },
   nariz: { name: 'Nariz', less: 'Más ancha', more: 'Más fina' },
@@ -39,6 +46,21 @@ function field(P, shape) {
       d[0] += Math.sign(x) * h * a * g;
     });
   }
+  // Estrecha o ensancha a una altura dada; se apaga hacia el centro y hacia el fondo.
+  const sides = (id, amount, y0, y1, inner = .25) => {
+    if (!k(id)) return;
+    const a = k(id) * amount, right = Math.max(Math.abs(at(454).x), F * .2), left = Math.max(Math.abs(at(234).x), F * .2), c = (y0 + y1) / 2, r = Math.max((y1 - y0) / 2, H * .05);
+    ops.push((x, y, d) => {
+      const q = ((y - c) / r) ** 2; if (q >= 1) return;
+      const h = x > 0 ? right : left, t = Math.abs(x) / h;
+      d[0] += Math.sign(x) * h * a * smooth(inner, .95, t) * (1 - smooth(1, 2, t)) * (1 - q) ** 2;
+    });
+  };
+  sides('ancho', .09, at(10).y - H * .35, at(152).y + H * .35);
+  sides('mandibula', .13, mid(61, 291).y - H * .22, at(152).y + H * .16);
+  sides('pomulos', .1, mid(33, 263).y - H * .1, mid(61, 291).y + H * .06, .3);
+  if (k('mejillas')) for (const i of [205, 425]) push(at(i), F * .24, H * .2, 0, -k('mejillas') * H * .028);
+  if (k('relleno')) for (const i of [50, 280]) scale(at(i), F * .22, H * .17, k('relleno') * .16, k('relleno') * .1);
   if (k('menton')) {
     const a = k('menton') * H * .045, from = at(17).y, to = Math.max(at(152).y, from + H * .08);
     ops.push((x, y, d) => { d[1] -= a * smooth(from, to, y) * (1 - smooth(to, to + H * .4, y)) * (1 - smooth(F * .2, F * .75, Math.abs(x))); });
@@ -78,8 +100,8 @@ function region(P, width, height) {
 }
 
 // El desplazamiento es suave: se calcula en una malla y se interpola.
-function mesh(P, shape, R, k, N = 240) {
-  const f = field(P, shape), dx = new Float32Array((N + 1) ** 2), dy = new Float32Array(dx.length); let max = 0;
+function mesh(f, R, k, N = 240) {
+  const dx = new Float32Array((N + 1) ** 2), dy = new Float32Array(dx.length); let max = 0;
   for (let j = 0, i = 0; j <= N; j++) for (let q = 0; q <= N; q++, i++) {
     // Nunca leer fuera de la foto: el movimiento se apaga en el borde.
     const [a, b] = f(R.x + R.w * q / N, R.y + R.h * j / N), edge = Math.min(q, N - q, j, N - j) / 6, g = edge < 1 ? edge : 1;
@@ -125,36 +147,42 @@ function warp(src, m, space, sharp, emit) {
 
 const canvas = (w, h, space, read) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d', { colorSpace: space, willReadFrequently: read })]; };
 
-// Parche para la pantalla. Se recalcula solo si cambió algo.
-export function previewShape(photo, face, layers, draft) {
-  const cap = draft ? 480 : 1400, sig = [cap, face.pts, JSON.stringify(face.shape), ...layers.flatMap(l => [l.canvas, l.alpha])], old = face.warped;
+// Parche para la pantalla. Se recalcula solo si cambió algo. store guarda la copia anterior.
+function preview(photo, store, R, key, f, layers, cap, quick) {
+  const sig = [cap, ...key, ...layers.flatMap(l => [l.canvas, l.alpha])], old = store.warped;
   if (old && old.sig.length === sig.length && old.sig.every((v, i) => v === sig[i])) return old;
-  const { width, height } = photo.bitmap, R = region(face.pts, width, height); if (R.w < 8 || R.h < 8) return null;
+  if (R.w < 8 || R.h < 8) return null;
   const space = photo.p3 ? 'display-p3' : 'srgb', k = Math.min(1, cap / Math.max(R.w, R.h)), w = Math.max(2, Math.round(R.w * k)), h = Math.max(2, Math.round(R.h * k));
-  let base = face.warpBase;
-  if (!base || base.pts !== face.pts || base.cap !== cap) {
+  const at = [R.x, R.y, R.w, R.h, cap].join(); let base = store.warpBase;
+  if (!base || base.at !== at || base.of !== photo.bitmap) {
     const [c, x] = canvas(w, h, space); x.imageSmoothingQuality = 'high'; x.drawImage(photo.bitmap, R.x, R.y, R.w, R.h, 0, 0, w, h);
-    base = face.warpBase = { c, cap, pts: face.pts };
+    base = store.warpBase = { c, at, of: photo.bitmap };
   }
   const [src, x] = canvas(w, h, space, true), [out, y] = canvas(w, h, space);
   x.drawImage(base.c, 0, 0); x.setTransform(w / R.w, 0, 0, h / R.h, -R.x * w / R.w, -R.y * h / R.h);
   for (const l of layers) { x.globalAlpha = l.alpha ?? 1; x.drawImage(l.canvas, l.x, l.y, l.w, l.h); }
-  warp(src, mesh(face.pts, face.shape, R, k, draft ? 100 : 240), space, false, (img, at) => y.putImageData(img, 0, at));
-  return face.warped = { canvas: out, sig, ...R };
+  warp(src, mesh(f, R, k, quick ? 100 : 240), space, false, (img, j) => y.putImageData(img, 0, j));
+  return store.warped = { canvas: out, sig, ...R };
 }
+export const previewShape = (photo, face, layers, draft) => preview(photo, face, region(face.pts, photo.bitmap.width, photo.bitmap.height),
+  [face.pts, JSON.stringify(face.shape)], field(face.pts, face.shape), layers, draft ? 480 : 1400, draft);
+export const previewBody = (photo, body, layers, draft) => preview(photo, body, bodyRegion(body, photo.bitmap.width, photo.bitmap.height),
+  [JSON.stringify(body.parts)], bodyField(body), layers, draft ? 800 : 1800, draft);
 
 // Aplica el retoque sobre la foto final, a tamaño original.
-export function shapeFull(ctx, face, p3) {
-  const { width, height } = ctx.canvas, R = region(face.pts, width, height); if (R.w < 8 || R.h < 8) return true;
+function full(ctx, R, f, p3) {
+  if (R.w < 8 || R.h < 8) return true;
   const space = p3 ? 'display-p3' : 'srgb', [src, x] = canvas(R.w, R.h, space, true);
   if (!x) return false;
   x.drawImage(ctx.canvas, R.x, R.y, R.w, R.h, 0, 0, R.w, R.h);
   const probe = x.getImageData(R.w - 1, R.h - 1, 1, 1).data, real = ctx.getImageData(R.x + R.w - 1, R.y + R.h - 1, 1, 1).data;
   if (probe[3] !== real[3]) return false;                              // no hubo memoria para la copia
   const [strip, y] = canvas(R.w, 256, space);
-  warp(src, mesh(face.pts, face.shape, R, 1), space, true, (img, at) => {
+  warp(src, mesh(f, R, 1), space, true, (img, at) => {
     y.clearRect(0, 0, R.w, 256); y.putImageData(img, 0, 0); ctx.drawImage(strip, 0, 0, R.w, img.height, R.x, R.y + at, R.w, img.height);
   });
   src.width = src.height = 0;
   return true;
 }
+export const shapeFull = (ctx, face, p3) => full(ctx, region(face.pts, ctx.canvas.width, ctx.canvas.height), field(face.pts, face.shape), p3);
+export const bodyFull = (ctx, body, p3) => full(ctx, bodyRegion(body, ctx.canvas.width, ctx.canvas.height), bodyField(body), p3);

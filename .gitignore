@@ -9,3 +9,6 @@ fotos-prueba/
 !icons/*.png
 node_modules/
 .claude/
+
+# Capturas de referencia: contienen fotos personales
+referencias/
