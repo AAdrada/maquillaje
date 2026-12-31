@@ -1,6 +1,6 @@
 # Maquillaje
 
-App web para maquillar fotos: labios, base, contorno, iluminador, sombra, delineador, pestañas, rubor, cejas y looks de un toque.
+App web para maquillar fotos: labios, base, contorno, iluminador, sombra, delineador, pestañas, rubor, cejas, looks de un toque y retoque sutil del rostro.
 
 Las fotos se procesan en el propio dispositivo y nunca se suben a internet.
 

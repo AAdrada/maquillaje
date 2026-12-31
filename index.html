@@ -36,11 +36,15 @@
   <div id="paint">
     <div id="tools" role="tablist" aria-label="Maquillaje"></div>
     <div id="looks" role="radiogroup" aria-label="Looks"></div>
+    <div id="shapes" role="radiogroup" aria-label="Zona del rostro"></div>
     <div id="colors" role="radiogroup" aria-label="Color"></div>
     <div class="row">
-      <label for="intensity">Intensidad</label>
+      <label for="intensity" id="intensityLabel">Intensidad</label>
       <input id="intensity" type="range" min="0" max="100" value="70">
       <output id="intensityOut" for="intensity">70</output>
+    </div>
+    <div class="row" id="shapeRow">
+      <span id="less"></span><button id="shapeReset" class="text">Restablecer rostro</button><span id="more"></span>
     </div>
     <div class="row" id="lookRow">
       <button id="keep">Guardar look</button>

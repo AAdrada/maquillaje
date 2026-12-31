@@ -1,6 +1,6 @@
 // Permite usar la app sin internet. Lo propio se actualiza solo; MediaPipe se guarda una vez.
-const APP = 'app-v5', LIB = 'mediapipe-1.5.0';
-const app = ['./', 'css/app.css', 'js/app.js', 'js/detect.js', 'js/looks.js', 'js/makeup.js', 'js/template.js', 'js/photo.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const APP = 'app-v6', LIB = 'mediapipe-1.5.0';
+const app = ['./', 'css/app.css', 'js/app.js', 'js/detect.js', 'js/looks.js', 'js/makeup.js', 'js/template.js', 'js/photo.js', 'js/shape.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 const lib = ['vision_bundle.js', 'vision_wasm_internal.js', 'vision_wasm_internal.wasm', 'face_landmarker.task'].map(f => 'vendor/mediapipe/' + f);
 
 self.addEventListener('install', e => e.waitUntil((async () => {

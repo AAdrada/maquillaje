@@ -1,5 +1,6 @@
 import { findFaces, findFaceAt, loadDetector, box } from './detect.js';
 import { openPhoto, exportPhoto } from './photo.js';
+import { SHAPES, isShaped, previewShape } from './shape.js';
 import { LOOKS, backup, removeLook, restore, savedLooks, saveLook } from './looks.js';
 import { TOOLS, applyLook, bounds, fullLayers, groupsOf, moveGroup, moveHandle, newFace, previewLayers, repaint, setPoints, templateFace, traceGuides, transformGroup } from './makeup.js';
 
@@ -7,10 +8,10 @@ const $ = id => document.getElementById(id);
 const view = $('view'), ctx = view.getContext('2d');
 // modos: elegir (a quién), pintar, ajustar (puntos)
 let photo = null, faces = [], active = -1, mode = 'elegir', tool = 'looks', editTool = null;
-let before = false, busy = false, job = 0, cam = { s: 1, x: 0, y: 0 }, history = [], grab = null, frame = 0, statusTimer;
+let shape = 'cara', draft = false, before = false, busy = false, job = 0, cam = { s: 1, x: 0, y: 0 }, history = [], grab = null, frame = 0, statusTimer;
 
 const face = () => faces[active];
-const painted = () => faces.some(f => Object.values(f.look).some(l => l?.intensity > 0));
+const painted = () => faces.some(f => isShaped(f) || Object.values(f.look).some(l => l?.intensity > 0));
 
 function status(text, ms = 0) {
   clearTimeout(statusTimer);
@@ -27,9 +28,15 @@ function scene(c, s, x, y) {
   const small = s <= photo.small.width / photo.bitmap.width * 1.05;
   c.imageSmoothingQuality = small ? 'high' : 'low';
   c.drawImage(small ? photo.small : photo.bitmap, 0, 0, photo.bitmap.width, photo.bitmap.height);
-  if (!before) for (const f of faces) {
-    for (const l of previewLayers(photo, f)) { c.globalAlpha = l.alpha; c.drawImage(l.canvas, l.x, l.y, l.w, l.h); }
+  if (!before) {
+    const layers = faces.flatMap(f => previewLayers(photo, f));
+    for (const l of layers) { c.globalAlpha = l.alpha; c.drawImage(l.canvas, l.x, l.y, l.w, l.h); }
     c.globalAlpha = 1;
+    // Al ajustar puntos se ve el rostro real, para que calcen con la foto.
+    if (mode !== 'ajustar') for (const f of faces) if (isShaped(f)) {
+      const l = previewShape(photo, f, layers, draft && f === face());
+      if (l) { c.drawImage(l.canvas, l.x, l.y, l.w, l.h); layers.push(l); }
+    }
   }
 }
 
@@ -200,7 +207,7 @@ async function addFaceAt(p) {
 }
 
 /* ---------- Controles ---------- */
-for (const [id, t] of [['looks', { name: 'Looks' }], ...Object.entries(TOOLS)]) {
+for (const [id, t] of [['looks', { name: 'Looks' }], ...Object.entries(TOOLS), ['rostro', { name: 'Rostro' }]]) {
   const b = document.createElement('button');
   b.textContent = t.name; b.dataset.v = id; b.setAttribute('role', 'tab');
   b.onclick = () => { tool = id; buildTool(); sync(); b.scrollIntoView({ block: 'nearest', inline: 'center' }); };
@@ -235,7 +242,10 @@ function buildLooks() {
 }
 function buildTool() {
   $('looks').hidden = $('lookRow').hidden = tool !== 'looks';
-  $('colors').hidden = $('styleRow').hidden = tool === 'looks';
+  $('colors').hidden = $('styleRow').hidden = !TOOLS[tool];
+  $('shapes').hidden = $('shapeRow').hidden = tool !== 'rostro';
+  $('intensity').min = tool === 'rostro' ? -100 : 0;
+  if (tool === 'rostro') return $('shapes').replaceChildren(...Object.entries(SHAPES).map(([id, s]) => radio(s.name, id, e => { shape = id; sync(); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center' }); })));
   if (tool === 'looks') return buildLooks();
   const t = TOOLS[tool];
   const none = radio('', '', () => { face().lookName = null; delete face().look[tool]; delete face().cache[tool]; repaint(face(), tool); sync(); redraw(); });
@@ -257,7 +267,7 @@ function change(o) {
 }
 
 function sync() {
-  const f = face(), looks = tool === 'looks', look = looks ? null : f?.look[tool], paintMode = mode === 'pintar' && !!f;
+  const f = face(), looks = tool === 'looks', look = !TOOLS[tool] ? null : f?.look[tool], paintMode = mode === 'pintar' && !!f;
   $('panel').hidden = !f || mode === 'elegir';
   $('paint').hidden = !paintMode; $('edit').hidden = mode !== 'ajustar';
   $('markers').hidden = mode !== 'elegir' || busy || !photo;
@@ -267,7 +277,15 @@ function sync() {
   $('who').textContent = editTool === 'cara' ? 'Cancelar' : 'Cambiar persona'; $('undo').disabled = !history.length;
   $('hint').textContent = editTool === 'cara' ? 'Arrastra la guía completa. Después podrás ajustar cada zona por separado.'
     : editTool === 'rubor' ? 'Arrastra cada punto para mover el rubor.' : 'Arrastra los puntos hasta el borde. Arrastra desde el centro para mover la zona completa.';
-  for (const b of $('tools').children) { b.ariaSelected = b.dataset.v === tool; b.classList.toggle('on', !!f?.look[b.dataset.v]); }
+  for (const b of $('tools').children) { b.ariaSelected = b.dataset.v === tool; b.classList.toggle('on', b.dataset.v === 'rostro' ? !!f && isShaped(f) : !!f?.look[b.dataset.v]); }
+  $('intensityLabel').textContent = tool === 'rostro' ? SHAPES[shape].name : 'Intensidad';
+  if (tool === 'rostro') {
+    const v = f?.shape?.[shape] ?? 0;
+    for (const b of $('shapes').children) { b.ariaChecked = b.dataset.v === shape; b.classList.toggle('on', !!f?.shape?.[b.dataset.v]); }
+    $('intensity').disabled = false; $('intensity').value = v; $('intensityOut').value = v > 0 ? `+${v}` : v;
+    $('less').textContent = SHAPES[shape].less; $('more').textContent = SHAPES[shape].more; $('shapeReset').disabled = !f || !isShaped(f);
+    return;
+  }
   if (looks) {
     const any = !!f && Object.keys(f.look).length > 0;
     for (const b of $('looks').querySelectorAll('button')) b.ariaChecked = b.dataset.v === (any ? f.lookName : 'Sin maquillaje');
@@ -284,10 +302,19 @@ function sync() {
 
 // Mientras se desliza solo cambia la transparencia; al soltar se actualiza lo que va sobre la base.
 $('intensity').oninput = e => {
-  if (tool === 'looks') face().level = +e.target.value; else { face().look[tool].intensity = +e.target.value; face().lookName = null; }
+  const v = +e.target.value;
+  // El centro "atrae" un poco, para volver fácil a sin cambio.
+  if (tool === 'rostro') { face().shape = { ...face().shape, [shape]: Math.abs(v) < 5 ? 0 : v }; draft = true; }
+  else if (tool === 'looks') face().level = v; else { face().look[tool].intensity = +e.target.value; face().lookName = null; }
   sync(); redraw();
 };
-$('intensity').onchange = () => { repaint(face(), tool === 'looks' ? 'base' : tool, true); redraw(); };
+$('intensity').onchange = () => {
+  draft = false;
+  if (tool === 'rostro') return redraw();
+  repaint(face(), tool === 'looks' ? 'base' : tool, true); redraw();
+};
+
+$('shapeReset').onclick = () => { face().shape = {}; sync(); redraw(); };
 
 /* ---------- Mis looks ---------- */
 $('back').onclick = () => { const f = face(), p = f.previous; applyLook(f, p.look); f.level = p.level; f.lookName = f.previous = null; sync(); redraw(); };
@@ -382,7 +409,7 @@ $('saveDialog').onclick = async e => {
   await new Promise(r => setTimeout(r, 30));
   try {
     const layers = faces.flatMap(f => fullLayers(photo, f));
-    const blob = await exportPhoto(photo, layers, type);
+    const blob = await exportPhoto(photo, layers, type, faces);
     const name = `${photo.name}-maquillaje.${type === 'image/png' ? 'png' : 'jpg'}`;
     await deliver(blob, name, 'Foto guardada en Descargas');
   } catch (err) { status(err.message, 8000); }

@@ -71,3 +71,9 @@ input:disabled { opacity:.4; }
 #mineList { list-style:none; margin:12px 0 0; padding:0; max-height:40vh; overflow-y:auto; }
 #mineList li { display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
 #mineList button { width:auto; margin:0; }
+#shapes { display:flex; gap:8px; overflow-x:auto; padding:4px 16px 10px; scrollbar-width:none; }
+@media (hover:hover) { #shapes { scrollbar-width:thin; } }
+#shapes button { flex:none; padding:0 14px; }
+#shapes button.on { border-color:var(--accent); color:var(--accent); }
+#shapes [aria-checked=true],#shapes [aria-checked=true].on { background:var(--ink); border-color:var(--ink); color:#fff; }
+#shapeRow span { flex:1; font-size:14px; color:var(--soft); } #more { text-align:right; }
