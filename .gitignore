@@ -1,0 +1,11 @@
+# Nunca subir fotos personales
+fotos-prueba/
+*.jpg
+*.jpeg
+*.heic
+*.heif
+*.webp
+*.png
+!icons/*.png
+node_modules/
+.claude/
